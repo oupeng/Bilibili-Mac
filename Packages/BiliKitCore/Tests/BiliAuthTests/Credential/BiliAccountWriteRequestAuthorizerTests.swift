@@ -5,7 +5,8 @@ import Testing
 @testable import BiliAuth
 
 /// 账户写入授权器只放行 schema 表里精确形状的 POST，绑定预期账户，只注入 `SESSDATA` 与表单 csrf；收藏移除一次只收
-/// 一个视频条目；关注只收单个 UP 主的关注与取消，特别关注与设置分组只收单个人与完整的分组集合；弹幕只收普通池的单行视频弹幕。
+/// 一个视频条目；关注只收单个 UP 主的关注与取消，特别关注与设置分组只收单个人与完整的分组集合；弹幕只收普通池的单行视频弹幕；
+/// 专栏阅读记录只收单篇专栏。
 @Suite(.timeLimit(.minutes(1)))
 struct BiliAccountWriteRequestAuthorizerTests {
     private static let addPath = "/x/v2/history/toview/add"
@@ -172,6 +173,33 @@ struct BiliAccountWriteRequestAuthorizerTests {
         }
     }
 
+    /// 专栏阅读记录只收单个 cv 号与专栏一类（`type=5`）；同一接口的视频上报（其他 `type`、`cid`、进度）一律拒绝。
+    @Test(arguments: [
+        ("aid=54156682&type=5", true),
+        ("aid=54156682&type=3", false),
+        ("aid=54156682&type=4", false),
+        ("aid=54156682", false),
+        ("aid=0&type=5", false),
+        ("aid=1,2&type=5", false),
+        ("aid=54156682&type=5&cid=1", false),
+        ("aid=54156682&type=5&progress=10", false)
+    ])
+    func articleReadHistoryAcceptsOnlyOneArticle(body: String, isAllowed: Bool) async throws {
+        let authorizer = try makeAuthorizer()
+        let request = try writeRequest(path: "/x/v2/history/report", body: body)
+
+        if isAllowed {
+            let authorized = try await authorizer.authorize(request, boundTo: Self.accountID)
+            #expect(authorized.headers["Cookie"] == "SESSDATA=FIXTURE_SESSDATA_VALUE")
+            let sent = try #require(authorized.body.flatMap { String(data: $0, encoding: .utf8) })
+            #expect(sent == "\(body)&csrf=FIXTURE_bili_jct_VALUE")
+        } else {
+            await #expect(throws: BiliRequestAuthorizationError.requestNotAllowed) {
+                try await authorizer.authorize(request, boundTo: Self.accountID)
+            }
+        }
+    }
+
     /// 弹幕只收普通池的单行视频弹幕：正文非空、不换行、不超过 100 字；只收滚动、底部与顶部，颜色与字号只收输入胶囊的
     /// 候选；高级弹幕、特殊池与网页的附加字段都拒绝。
     @Test(arguments: [
@@ -201,10 +229,13 @@ struct BiliAccountWriteRequestAuthorizerTests {
         }
     }
 
-    /// 评论的赞与踩只收视频评论区的单条评论，`action` 只能是 1（打开）或 0（取消）；发评论不在网页写入里（走 App 端）。
+    /// 评论的赞与踩只收可写评论区（视频与动态、专栏）的单条评论，`action` 只能是 1（打开）或 0（取消）；没登记的评论区
+    /// （如话题 2）拒绝；发评论不在网页写入里（走 App 端）。
     @Test(arguments: [
         ("/x/v2/reply/action", "type=1&oid=170001&rpid=11&action=1"),
-        ("/x/v2/reply/hate", "type=1&oid=170001&rpid=11&action=0")
+        ("/x/v2/reply/hate", "type=1&oid=170001&rpid=11&action=0"),
+        ("/x/v2/reply/action", "type=11&oid=170001&rpid=11&action=1"),
+        ("/x/v2/reply/hate", "type=17&oid=1276810867103498244&rpid=11&action=1")
     ])
     func authorizesCommentReactions(path: String, body: String) async throws {
         let authorized = try await makeAuthorizer().authorize(
@@ -218,7 +249,7 @@ struct BiliAccountWriteRequestAuthorizerTests {
     @Test(arguments: [
         ("/x/v2/reply/add", "type=1&oid=170001&message=a&plat=1"),
         ("/x/v2/reply/action", "type=1&oid=170001&rpid=11&action=2"),
-        ("/x/v2/reply/action", "type=11&oid=170001&rpid=11&action=1"),
+        ("/x/v2/reply/action", "type=2&oid=170001&rpid=11&action=1"),
         ("/x/v2/reply/hate", "type=1&oid=170001&rpid=11,12&action=1")
     ])
     func rejectsCommentRequestsOutsideTheSchema(path: String, body: String) async throws {

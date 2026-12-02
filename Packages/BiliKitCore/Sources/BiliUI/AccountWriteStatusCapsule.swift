@@ -92,7 +92,7 @@ public enum AccountWriteStatusText {
                     BiliUIStrings.localized("已更新收藏")
                 }
             case .removedFromFavoriteFolder: BiliUIStrings.localized("已从收藏夹移除")
-            case .likeChanged(_, let isLiked):
+            case .likeChanged(_, let isLiked), .dynamicLikeChanged(_, let isLiked):
                 isLiked ? BiliUIStrings.localized("已点赞") : BiliUIStrings.localized("已取消点赞")
             case .coinsAdded(_, let count, let alsoLiked):
                 alsoLiked
@@ -125,7 +125,7 @@ public enum AccountWriteStatusText {
         case .watchLaterRemoved: BiliUIStrings.localized("无法从稍后再看移除：\(reason)")
         case .favoriteMembershipChanged: BiliUIStrings.localized("无法更新收藏：\(reason)")
         case .removedFromFavoriteFolder: BiliUIStrings.localized("无法从收藏夹移除：\(reason)")
-        case .likeChanged(_, let isLiked):
+        case .likeChanged(_, let isLiked), .dynamicLikeChanged(_, let isLiked):
             isLiked
                 ? BiliUIStrings.localized("无法点赞：\(reason)")
                 : BiliUIStrings.localized("无法取消点赞：\(reason)")
@@ -162,7 +162,7 @@ public enum AccountWriteStatusText {
                 .recommendationDisliked, .recommendationDislikeCancelled, .followChanged,
                 .followSpecialChanged, .followGroupsChanged, .danmakuPosted,
                 .commentReactionChanged,
-                .commentPosted:
+                .commentPosted, .dynamicLikeChanged:
                 false
             case .favoriteMembershipChanged, .removedFromFavoriteFolder: true
             }
@@ -226,6 +226,8 @@ public enum AccountWriteStatusText {
             BiliUIStrings.localized("评论内容未通过：可能含敏感信息或与之前的评论重复。")
         case .verificationRequired:
             BiliUIStrings.localized("B 站要求先完成验证，可以在网页上发表。")
+        case .followStateChanged:
+            BiliUIStrings.localized("关注状态或分组已在别处改变，请重新打开菜单后再试。")
         case .rejected(let code):
             BiliUIStrings.localized("服务拒绝了这次操作（错误码 \(code)）。")
         case .unavailable:

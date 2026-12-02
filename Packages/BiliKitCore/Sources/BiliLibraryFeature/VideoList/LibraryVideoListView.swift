@@ -3,7 +3,7 @@ import BiliUI
 import BiliVideoCollectionUI
 import SwiftUI
 
-/// 资料库列表来源（观看历史、稍后再看）共用的根视图：按账户呈现状态显示登录门槛，已登录时显示列表内容与
+/// 资料库列表来源（观看历史、稍后再看、动态）共用的根视图：按账户呈现状态显示登录门槛，已登录时显示列表内容与
 /// 原生网格，把页面可见性连接到 ViewModel 的加载与路由停用语义，并在工具栏提供刷新。
 ///
 /// `.task` 只在已登录、列表内容出现时触发并等待模型当前请求。真正的来源 Tab 停用由 App composition
@@ -15,8 +15,9 @@ import SwiftUI
 struct LibraryVideoListView<Item: Sendable & Equatable, Cursor: Equatable & Sendable>: View {
     let model: LibraryVideoListModel<Item, Cursor>
     let text: LibraryVideoListText
-    let card: (Item) -> NativeVideoCardPresentation
-    /// 卡片菜单的稍后再看写操作：稍后再看页是移除，观看历史是加入。
+    /// 条目到卡片；返回 nil 的条目不出卡片（见 `LibraryVideoGrid.card`）。
+    let card: (Item) -> NativeVideoCardPresentation?
+    /// 卡片菜单的稍后再看写操作：稍后再看页是移除，观看历史与动态是加入。
     let watchLaterAction: NativeVideoCardMenu.WatchLaterAction
     let accountState: AccountPresentationState
     let gridHost: NativeVideoGridHostContext
@@ -24,6 +25,8 @@ struct LibraryVideoListView<Item: Sendable & Equatable, Cursor: Equatable & Send
     let onPresentAuthentication: () -> Void
     /// 排在刷新按钮之前的工具栏控件；没有时为 nil。
     var toolbarControls: AnyView? = nil
+    /// 工具栏正中的分类分段（动态的「全部／视频／专栏」）；没有时为 nil。
+    var categoryControl: AnyView? = nil
     /// 刷新按钮的动作；没有时直接 `model.reload()`。
     ///
     /// 稍后再看经会话刷新，由会话决定条件。
@@ -36,6 +39,7 @@ struct LibraryVideoListView<Item: Sendable & Equatable, Cursor: Equatable & Send
             signInDescription: text.signInDescription,
             onPresentAuthentication: onPresentAuthentication,
             toolbarControls: toolbarControls,
+            categoryControl: categoryControl,
             isBusy: { model.isBusy },
             refresh: refresh ?? model.reload,
             content: {
@@ -70,8 +74,9 @@ struct LibraryVideoListView<Item: Sendable & Equatable, Cursor: Equatable & Send
     }
 }
 
-/// 资料库来源（观看历史、稍后再看、收藏夹）共用的外壳：按账户呈现状态显示登录门槛，已登录时显示来源内容，并在工具栏
-/// primaryAction 组里依次放来源给的控件（稍后再看与收藏夹的排序等，由 App 宿主）与刷新按钮，同一组保证顺序。
+/// 资料库来源（观看历史、稍后再看、动态、收藏夹）共用的外壳：按账户呈现状态显示登录门槛，已登录时显示来源内容，并在工具栏
+/// primaryAction 组里依次放来源给的控件（稍后再看与收藏夹的排序等，由 App 宿主）与刷新按钮，同一组保证顺序；分类分段
+/// （观看历史与动态的「全部／视频／专栏」）放在工具栏正中：放在右侧时，右侧控件按分类增减（观看历史的搜索框）会让分段跳位。
 ///
 /// 只负责排版；加载、刷新与内容状态归来源的模型，登录与账号页面由 App 注入的 `onPresentAuthentication` 打开。
 struct LibrarySourceShell<Content: View>: View {
@@ -81,6 +86,8 @@ struct LibrarySourceShell<Content: View>: View {
     let onPresentAuthentication: () -> Void
     /// 排在刷新按钮之前的工具栏控件；没有时为 nil。
     let toolbarControls: AnyView?
+    /// 工具栏正中的分类分段；没有时为 nil。
+    var categoryControl: AnyView? = nil
     /// 刷新按钮是否禁用；只在刷新按钮里求值，加载状态变化时不让外壳重新求值。
     let isBusy: () -> Bool
     let refresh: () -> Void
@@ -96,6 +103,11 @@ struct LibrarySourceShell<Content: View>: View {
         )
         .toolbar {
             if case .signedIn = accountState {
+                if let categoryControl {
+                    ToolbarItem(placement: .principal) {
+                        categoryControl
+                    }
+                }
                 ToolbarItemGroup(placement: .primaryAction) {
                     if let toolbarControls {
                         toolbarControls

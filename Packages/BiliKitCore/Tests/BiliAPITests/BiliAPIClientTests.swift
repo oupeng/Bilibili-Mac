@@ -184,6 +184,34 @@ struct BiliAPIClientTests {
         #expect(page.videos[0].durationSeconds == nil)
     }
 
+    /// 弹幕数缺 `danmaku` 时取旧字段 `video_review`，两者都缺按 0；一条结果缺字段不让整页失败。
+    @Test
+    func searchDanmakuFallsBackWithoutFailingThePage() async throws {
+        let response = try fixtureResponse("search")
+        let source = try #require(String(data: response.body, encoding: .utf8))
+        let body = try #require(
+            source
+                .replacingOccurrences(of: "\"danmaku\": 56", with: "\"video_review\": 56")
+                .replacingOccurrences(of: "\"danmaku\": 90", with: "\"unrelated\": 90")
+                .data(using: .utf8)
+        )
+        let transport = StubTransport(
+            responses: [
+                HTTPResponse(
+                    statusCode: response.statusCode,
+                    headers: response.headers,
+                    body: body
+                )
+            ],
+            answersWBINavOnce: true
+        )
+        let client = BiliAPIClient(transport: transport, timestampProvider: { 1_700_000_000 })
+
+        let page = try await search(client, "macOS")
+
+        #expect(page.videos.map(\.statistics.danmakuCount).prefix(2) == [56, 0])
+    }
+
     /// HTTP 403 是风控而不是 key 过期：按受限失败关闭，不换 key 再请求。
     @Test
     func httpForbiddenFailsClosedWithoutRefreshingWBIKey() async throws {
@@ -286,12 +314,9 @@ struct BiliAPIClientTests {
     func search(
         _ client: BiliAPIClient,
         _ query: String = "macOS"
-    ) async throws -> SearchPage {
-        try await client.searchVideos(
-            request: VideoSearchRequest(
-                criteria: VideoSearchCriteria(query: query),
-                page: 1
-            )
+    ) async throws -> SearchResultPage {
+        try await client.search(
+            request: SearchRequest(criteria: .video(VideoSearchCriteria(query: query)), page: 1)
         )
     }
 }
@@ -303,11 +328,20 @@ struct AccountReadCase: Sendable, CustomTestStringConvertible {
             path: "/x/web-interface/wbi/search/type",
             responses: { [try fixtureResponse("nav"), try fixtureResponse("search")] },
             call: {
-                _ = try await $0.searchVideos(
-                    request: VideoSearchRequest(
-                        criteria: VideoSearchCriteria(query: "macOS"),
+                _ = try await $0.search(
+                    request: SearchRequest(
+                        criteria: .video(VideoSearchCriteria(query: "macOS")),
                         page: 1
                     )
+                )
+            }
+        ),
+        AccountReadCase(
+            path: "/x/web-interface/wbi/search/all/v2",
+            responses: { [try fixtureResponse("nav"), try fixtureResponse("search-all")] },
+            call: {
+                _ = try await $0.search(
+                    request: SearchRequest(criteria: .all(query: "macOS"), page: 1)
                 )
             }
         ),
@@ -354,6 +388,11 @@ struct AccountReadCase: Sendable, CustomTestStringConvertible {
             call: { _ = try await $0.watchHistory(pageSize: 20) }
         ),
         AccountReadCase(
+            path: "/x/web-interface/history/search",
+            responses: { [jsonResponse(#"{"code":0,"data":{"has_more":false,"list":null}}"#)] },
+            call: { _ = try await $0.watchHistory(WatchHistoryQuery(keyword: "猫"), pageSize: 20) }
+        ),
+        AccountReadCase(
             path: "/x/v2/history/toview/web",
             responses: { [try fixtureResponse("nav"), try fixtureResponse("watchlater")] },
             call: { _ = try await $0.watchLater(request: WatchLaterRequest()) }
@@ -377,4 +416,11 @@ struct AccountReadCase: Sendable, CustomTestStringConvertible {
     let call: @Sendable (BiliAPIClient) async throws -> Void
 
     var testDescription: String { path }
+}
+
+extension SearchResultPage {
+    /// 视频搜索页的条目；其他分类为空。
+    var videos: [SearchVideo] {
+        if case .videos(let videos, _) = results { videos } else { [] }
+    }
 }

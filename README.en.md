@@ -51,7 +51,7 @@ A native Mac app, not a web page in a wrapper: under 10 MB to download and a few
 
 ### A redesigned video page
 
-The player, comments and related videos are on screen together: keep watching while you read the comments, with the next video you want right beside it, no switching back and forth. Once signed in, you can also post comments, reply in threads, and like or dislike comments right there.
+The player, comments and related videos are on screen together: keep watching while you read the comments, with the next video you want right beside it, no switching back and forth. Once signed in, you can also post comments, reply in threads, and like or dislike comments right there, on posts and articles too.
 
 Picture and sound adapt to your connection: videos up to 4K play in HEVC at about half the bitrate of AVC for the same quality. Bilibili Premium members also get 8K; HDR and Dolby Vision on displays that support HDR; and Hi-Res Lossless once Lossless Audio is turned on in Settings.
 
@@ -66,7 +66,7 @@ Videos with a Dolby track play real Dolby audio (E-AC-3), not plain AAC stereo. 
 
 ### A real Mac app
 
-One window, one sidebar: Home, Search, Watch Later, Following (by group) and each of your favorites folders live there, and going back returns you to the list right where you left it. While watching, you can open an uploader's full channel from the preview and step back, page by page, to the video you started from. Right-click menus, keyboard shortcuts, Picture in Picture, media keys and Control Center work the way they do on a Mac; your sign-in information stays in the keychain, and the interface follows your system language (Simplified Chinese, Traditional Chinese, English and Japanese).
+One window, one sidebar: Home, Search, Feed, Watch Later, Following (by group) and each of your favorites folders live there, and going back returns you to the list right where you left it; Search switches between All, Video, Articles and Users. Videos, posts, reposts and articles from the people you follow line up in Feed, and articles open as a readable long-form page right in the window. While watching, you can open an uploader's full channel from the preview, switch between their Videos and Posts, and step back, page by page, to the video you started from. Right-click menus, keyboard shortcuts, Picture in Picture, media keys and Control Center work the way they do on a Mac; your sign-in information stays in the keychain, and the interface follows your system language (Simplified Chinese, Traditional Chinese, English and Japanese).
 
 ### Compared with the website and the official client
 

@@ -1,6 +1,7 @@
 import BiliApplication
 import BiliAuthFeature
 import BiliBrowseFeature
+import BiliCommentsUI
 import BiliLibraryFeature
 import BiliUI
 import BiliVideoCollectionUI
@@ -25,10 +26,12 @@ struct AppShellView: View {
     let onlineViewerModel: VideoOnlineViewerModel
     let danmakuComposer: DanmakuComposerModel
     let commentWrite: PlaybackCommentWriteModel
+    let dynamicCommentWrite: PlaybackCommentWriteModel
     let authenticationModel: AuthenticationViewModel
+    let dynamicSession: DynamicFeedSession
     let watchLaterModel: WatchLaterViewModel
     let watchLaterSession: WatchLaterSession
-    let historyModel: WatchHistoryViewModel
+    let historySession: WatchHistorySession
     let favoriteFolderList: FavoriteFolderListModel
     let favoriteFolders: FavoriteFolderViewModel
     let followGroupList: FollowGroupListModel
@@ -37,11 +40,14 @@ struct AppShellView: View {
     let searchSession: VideoSearchSession
     let searchHistory: SearchHistoryStore
     let searchSuggestionSource: SearchSuggestionSource
+    /// 专栏阅读栏的正文字号（进程级，所有窗口共用）。
+    let articleReaderFontSize: ArticleReaderFontSizeStore
     let playerContent: AnyView
     let commentAssetURLResolver: CommentAssetURLResolver
     let commentLinkRouter: CommentLinkRouter
-    let commentShortLinks: CommentShortLinkResolution
-    /// 窗口的评论图片预览面板；换视频与退出播放时关闭，关窗时由窗口组装关闭。
+    let commentLinkResolution: CommentLinkResolution
+    let dynamicUnread: DynamicUnreadPolling
+    /// 窗口的评论图片预览面板；窗口换页（换视频、退出播放、离开动态页）时关闭，关窗时由窗口组装关闭。
     let commentImagePreview: NativeCommentImagePreviewPresenter
     let seekPlayback: @MainActor (_ bvid: String, _ seconds: Int) -> Void
     let imagePipeline: NativeVideoImagePipeline
@@ -58,6 +64,7 @@ struct AppShellView: View {
     @State private var gridScroll = SourceGridScrollStates()
     /// 整页空间页网格的滚动位置；换空间项、换排序或搜索时回顶。
     @State private var spaceGridScroll = SourceGridScrollState()
+    @State private var spaceDynamicsGridScroll = SourceGridScrollState()
     /// 压栈搜索页的网格滚动位置与回顶请求，与侧栏「搜索」的分开。
     @State private var searchPageGridScroll = SourceGridScrollState()
     /// 侧栏「收藏夹」组是否展开；只在窗口内存里，默认展开。
@@ -68,6 +75,10 @@ struct AppShellView: View {
     @State private var isFollowsExpanded = true
     /// 播放页被浏览类页面盖住时播放侧栏随导航侧栏替换而拆除；这一格留住评论的阅读位置，返回同一播放项时恢复。
     @State private var playbackSidebarReadingPosition = NativePlaybackSidebarReadingPosition()
+    /// 动态详情侧栏的阅读位置，规则同播放页那一格；分开两格，详情页盖在播放页上挂上时不取走播放页留下的位置。
+    @State private var dynamicSidebarReadingPosition = NativePlaybackSidebarReadingPosition()
+    /// 动态详情主区网格的滚动位置；换详情项时回顶。
+    @State private var dynamicDetailGridScroll = SourceGridScrollState()
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -79,6 +90,8 @@ struct AppShellView: View {
                 Group {
                     if navigationCoordinator.currentPlaybackBVID != nil {
                         playbackSidebar
+                    } else if navigationCoordinator.currentDynamicDetailID != nil {
+                        dynamicDetailSidebar
                     } else {
                         AppNavigationSidebar(
                             sections: sources.sections,
@@ -92,6 +105,7 @@ struct AppShellView: View {
                             accountScope: historyAccountScope,
                             accountState: authenticationModel.accountPresentationState,
                             imagePipeline: imagePipeline,
+                            dynamicUnread: dynamicUnread,
                             onPresentAuthentication: {
                                 isAuthenticationPresented = true
                             }
@@ -123,7 +137,8 @@ struct AppShellView: View {
                 root: { selectedSourceRoot },
                 playback: { playbackDestination },
                 space: { spacePage },
-                search: { searchPage }
+                search: { searchPage },
+                dynamic: { dynamicDetailPage }
             )
         }
         // 来源网格、相关推荐横排与它们的卡片菜单都在这棵树里；写入口只转发意图，门槛与请求在 `AccountWriteCoordinator`。
@@ -140,6 +155,7 @@ struct AppShellView: View {
                 canGoHome: navigationCoordinator.canGoBack
             )
         )
+        .focusedSceneValue(\.showsArticleReader, showsArticleReader)
         .frame(minWidth: 760, minHeight: 560)
         .sheet(isPresented: $isAuthenticationPresented) {
             AuthenticationView(model: authenticationModel)
@@ -180,9 +196,11 @@ struct AppShellView: View {
             else {
                 return
             }
-            // 账户变化会替换每个来源的内容（Browse 丢弃全部工作集，稍后再看、观看历史、关注与收藏夹随账户重载），所有网格都
+            // 账户变化会替换每个来源的内容（Browse 丢弃全部工作集，动态、稍后再看、观看历史、关注与收藏夹随账户重载），所有网格都
             // 回到顶部；留住的网格还持有旧账户的卡片，一并丢弃。
             gridRetainer.discardAll()
+            // 动态页上打开的预览显示的是上一账户的图片；换号时窗口停在同一页，页面没变，预览不会因换页而关闭。
+            commentImagePreview.ownerDidChange(to: nil)
             for tab in AppTab.allCases {
                 scrollToTop(tab)
             }
@@ -191,19 +209,36 @@ struct AppShellView: View {
             // 挂在外壳上而不是空间页上：空间项总在换页的同一次更新里换掉，空间页那时还没挂上。新的一项不沿用上一项的
             // 滚动位置；空间页已关闭（占用它的那一项不在历史里了）时它的网格不会再挂回，不留在保活里。
             spaceGridScroll = SourceGridScrollState()
-            if entryID == nil { gridRetainer.discard(key: Self.spaceGridRetentionKey) }
+            spaceDynamicsGridScroll = SourceGridScrollState()
+            if entryID == nil {
+                gridRetainer.discard(key: Self.spaceGridRetentionKey)
+                gridRetainer.discard(key: Self.spaceDynamicsGridRetentionKey)
+                dynamicSession.space.reset()
+            }
         }
         .onChange(of: navigationCoordinator.liveSearchEntryID) { _, entryID in
             // 同空间项：新的搜索项不沿用上一项的滚动位置，搜索页关闭时它的网格不留在保活里。
             searchPageGridScroll = SourceGridScrollState()
             if entryID == nil { gridRetainer.discard(key: Self.searchPageGridRetentionKey) }
         }
-        .onChange(of: navigationCoordinator.currentPlaybackBVID) {
-            previousBVID,
-            currentBVID in
-            guard previousBVID != currentBVID else { return }
-            commentImagePreview.playbackDidChange(to: currentBVID)
+        .onChange(of: navigationCoordinator.liveDynamicEntryID) { _, entryID in
+            // 同空间项：新的详情项不沿用上一项的滚动位置，详情页关闭时它的网格不留在保活里。
+            dynamicDetailGridScroll = SourceGridScrollState()
+            if entryID == nil { gridRetainer.discard(key: Self.dynamicDetailGridRetentionKey) }
         }
+        .onChange(of: imagePreviews.owner) { previousOwner, owner in
+            guard previousOwner != owner else { return }
+            commentImagePreview.ownerDidChange(to: owner)
+        }
+    }
+
+    /// 评论图片预览的归属与打开入口（见 `CommentImagePreviewRouting`）。
+    private var imagePreviews: CommentImagePreviewRouting {
+        CommentImagePreviewRouting(
+            navigationCoordinator: navigationCoordinator,
+            spaceDynamics: dynamicSession.space,
+            presenter: commentImagePreview
+        )
     }
 
     /// 卡片菜单的账户写入口：门槛在菜单构造时求值，动作转给窗口的写入协调者。
@@ -278,10 +313,16 @@ struct AppShellView: View {
         )
     }
 
+    /// 栈顶是专栏的动态详情：「显示」菜单的字号项可用。
+    private var showsArticleReader: Bool {
+        navigationCoordinator.currentDynamicDetailID != nil
+            && navigationCoordinator.dynamicDetailPage.isShowingArticle
+    }
+
     private var sidebarContextID: String {
-        navigationCoordinator.currentPlaybackBVID == nil
-            ? "navigation"
-            : "playback"
+        if navigationCoordinator.currentPlaybackBVID != nil { return "playback" }
+        if navigationCoordinator.currentDynamicDetailID != nil { return "dynamicDetail" }
+        return "navigation"
     }
 
     private var historyAccountScope: AccountSessionScope {
@@ -296,35 +337,57 @@ struct AppShellView: View {
         )
     }
 
-    /// 整页空间页：内容归协调器的整页空间模型；网格保活按占用它的空间项区分，换项、换排序或搜索时回顶。
+    /// 整页空间页：内容归协调器的整页空间模型，动态页签归 `dynamicSession.space`（拼法见 `SpacePageDestinationView`）；网格保活
+    /// 按占用它的空间项区分（两种页签各占一个位置），换项、换排序或搜索时回顶。
     private var spacePage: some View {
         let page = navigationCoordinator.uploaderSpacePage
-        return UploaderSpacePageView(
-            model: page,
+        return SpacePageDestinationView(
+            page: page,
             imagePipeline: imagePipeline,
-            gridHost: NativeVideoGridHostContext(
-                scrollOffsetY: $spaceGridScroll.offsetY,
-                scrollReset: $spaceGridScroll.reset,
-                imageLoader: imagePipeline,
-                retention: NativeVideoGridRetention(
-                    retainer: gridRetainer,
-                    key: Self.spaceGridRetentionKey,
-                    contentIdentity: navigationCoordinator.liveSpaceEntryID
-                )
+            videosGridHost: spaceGridHost(
+                scroll: $spaceGridScroll,
+                key: Self.spaceGridRetentionKey
+            ),
+            dynamicsGridHost: spaceGridHost(
+                scroll: $spaceDynamicsGridScroll,
+                key: Self.spaceDynamicsGridRetentionKey
             ),
             follow: page.followButton(isWritable: accountWrites.isWritable),
             onToggleFollow: {
                 accountWrites.setFollowing(!(page.viewerFollows ?? false), onSpacePage: page)
             },
             onUnfollow: { accountWrites.setFollowing(false, onSpacePage: page) },
-            onSelect: navigationCoordinator.openPlayback
+            dynamicSession: dynamicSession,
+            accountState: authenticationModel.accountPresentationState,
+            onSelectVideo: navigationCoordinator.openPlayback,
+            onOpenSpace: { navigationCoordinator.openUploaderSpacePage(owner: $0) },
+            onOpenLink: { commentLinkOpener.open(commentLinkRouter($0)) },
+            onOpenPictures: imagePreviews.open,
+            onOpenDetail: navigationCoordinator.openDynamicDetail,
+            onSetLiked: { accountWrites.setDynamicLiked($1, target: $0) },
+            onPresentAuthentication: { isAuthenticationPresented = true }
         )
-        .historyPageBackground()
         .onChange(of: page.order) { spaceGridScroll.reset.request() }
         .onChange(of: page.searchKeyword) { spaceGridScroll.reset.request() }
         .onChange(of: page.owner == nil) { _, isClosed in
             if isClosed { navigationCoordinator.restoreTopPageIfClosed() }
         }
+    }
+
+    private func spaceGridHost(
+        scroll: Binding<SourceGridScrollState>,
+        key: String
+    ) -> NativeVideoGridHostContext {
+        NativeVideoGridHostContext(
+            scrollOffsetY: scroll.offsetY,
+            scrollReset: scroll.reset,
+            imageLoader: imagePipeline,
+            retention: NativeVideoGridRetention(
+                retainer: gridRetainer,
+                key: key,
+                contentIdentity: navigationCoordinator.liveSpaceEntryID
+            )
+        )
     }
 
     /// 压栈搜索页：与侧栏「搜索」是同一个 `SearchTabRoot`，会话与 Browse 模型取自协调器的那一份；网格保活按占用它的
@@ -334,8 +397,7 @@ struct AppShellView: View {
     /// 条件再激活不会重新请求。
     private var searchPage: some View {
         let page = navigationCoordinator.searchPage
-        return SearchTabRoot(
-            title: sources[.search].title,
+        return searchTabRoot(
             session: page.session,
             model: page.browseModel,
             gridHost: NativeVideoGridHostContext(
@@ -345,14 +407,13 @@ struct AppShellView: View {
                 retention: NativeVideoGridRetention(
                     retainer: gridRetainer,
                     key: Self.searchPageGridRetentionKey,
-                    contentIdentity: navigationCoordinator.liveSearchEntryID
+                    // 按搜索项与分类：换分类是另一种网格（人物卡片）或另一份结果，不沿用旧网格与位置。
+                    contentIdentity: [
+                        AnyHashable(navigationCoordinator.liveSearchEntryID),
+                        AnyHashable(page.session.category)
+                    ]
                 )
-            ),
-            imagePipeline: imagePipeline,
-            trendingSearchModel: trendingSearchModel,
-            searchHistory: searchHistory,
-            searchSuggestionSource: searchSuggestionSource,
-            onSelect: navigationCoordinator.openPlayback
+            )
         )
         .historyPageBackground()
         .task(id: page.session.browseActivation) {
@@ -365,12 +426,83 @@ struct AppShellView: View {
         }
     }
 
+    /// 侧栏「搜索」与压栈搜索页共用的接线，两处只差会话、Browse 模型与网格依赖。
+    private func searchTabRoot(
+        session: VideoSearchSession,
+        model: BrowseViewModel,
+        gridHost: NativeVideoGridHostContext
+    ) -> SearchTabRoot {
+        SearchTabRoot(
+            title: sources[.search].title,
+            session: session,
+            model: model,
+            gridHost: gridHost,
+            imagePipeline: imagePipeline,
+            trendingSearchModel: trendingSearchModel,
+            searchHistory: searchHistory,
+            searchSuggestionSource: searchSuggestionSource,
+            onSelect: navigationCoordinator.openPlayback,
+            onOpenLink: { commentLinkOpener.open(commentLinkRouter($0)) },
+            onOpenUser: { navigationCoordinator.openUploaderSpacePage(owner: $0) }
+        )
+    }
+
+    /// 动态详情：主区是这条动态的整张卡片，侧栏是作者与评论（`DynamicDetailSidebar`）；网格保活按占用详情模型的项区分。
+    private var dynamicDetailPage: DynamicDetailDestinationView {
+        DynamicDetailDestinationView(
+            model: navigationCoordinator.dynamicDetailPage,
+            articleFontSize: articleReaderFontSize,
+            gridHost: NativeVideoGridHostContext(
+                scrollOffsetY: $dynamicDetailGridScroll.offsetY,
+                scrollReset: $dynamicDetailGridScroll.reset,
+                imageLoader: imagePipeline,
+                retention: NativeVideoGridRetention(
+                    retainer: gridRetainer,
+                    key: Self.dynamicDetailGridRetentionKey,
+                    contentIdentity: navigationCoordinator.liveDynamicEntryID
+                )
+            ),
+            onSelectVideo: navigationCoordinator.openPlayback,
+            onOpenSpace: { navigationCoordinator.openUploaderSpace(owner: $0) },
+            onOpenLink: { commentLinkOpener.open(commentLinkRouter($0)) },
+            onOpenPictures: imagePreviews.open,
+            likes: dynamicSession.likes,
+            onSetLiked: { accountWrites.setDynamicLiked($1, target: $0) }
+        )
+    }
+
+    private var dynamicDetailSidebar: some View {
+        DynamicDetailSidebar(
+            model: navigationCoordinator.dynamicDetailPage,
+            entryID: dynamicDetailEntryID,
+            commentAssetURLResolver: commentAssetURLResolver,
+            commentImagePipeline: imagePipeline,
+            onOpenCommentLink: { commentLinkOpener.open(commentLinkRouter($0)) },
+            onOpenCommentPictures: imagePreviews.open,
+            onOpenUserSpace: { navigationCoordinator.openUploaderSpace(owner: $0) },
+            isObscured: isSidebarContextOpen,
+            readingPosition: dynamicSidebarReadingPosition,
+            commentWrite: dynamicCommentWrite
+        )
+    }
+
+    /// 栈顶动态详情的历史项标识，规则同 `playbackEntryID`：栈顶不是动态详情时为 nil，侧栏拆除前的最后一次更新不会拿到
+    /// 盖上来的那一项。
+    private var dynamicDetailEntryID: UInt64? {
+        guard navigationCoordinator.currentDynamicDetailID != nil else { return nil }
+        return navigationCoordinator.history.last?.id
+    }
+
+    /// 动态详情的网格在窗口保活里只占一个位置，规则同空间页。
+    private static let dynamicDetailGridRetentionKey = "dynamicDetailPage"
+
     /// 压栈搜索页的网格在窗口保活里只占一个位置，规则同空间页。
     private static let searchPageGridRetentionKey = "searchPage"
 
     /// 整页空间页的网格在窗口保活里只占一个位置：内容身份是空间项，新的一项出现时旧的那份被替换，最多留一个；空间页
     /// 关闭时丢弃。
     private static let spaceGridRetentionKey = "uploaderSpacePage"
+    private static let spaceDynamicsGridRetentionKey = "uploaderSpacePageDynamics"
 
     /// 某个来源网格的窗口级依赖：本视图持有的滚动位置与回顶请求，加上窗口图片管线。
     private func gridHost(_ tab: AppTab) -> NativeVideoGridHostContext {
@@ -382,10 +514,22 @@ struct AppShellView: View {
             retention: NativeVideoGridRetention(
                 retainer: gridRetainer,
                 key: tab,
-                // 收藏夹按夹重建内容视图（换夹等同换来源），新夹不沿用旧夹的网格。
-                contentIdentity: tab == .favorites ? favoriteFolders.selectedFolderID : nil
+                contentIdentity: gridContentIdentity(tab)
             )
         )
+    }
+
+    /// 来源网格在保活里的内容身份：收藏夹按夹重建内容视图（换夹等同换来源），新夹不沿用旧夹的网格；动态的「全部」与
+    /// 「视频」是两种卡片的网格，换种类时整块重建、从空列表重新加载，不沿用另一种的网格与位置；观看历史与搜索换分类同样
+    /// 不沿用另一类的网格与滚动位置（搜索的用户是人物卡片）。
+    private func gridContentIdentity(_ tab: AppTab) -> AnyHashable? {
+        switch tab {
+        case .favorites: favoriteFolders.selectedFolderID
+        case .dynamic: dynamicSession.filter
+        case .history: historySession.filter
+        case .search: searchSession.category
+        case .home, .popular, .watchLater, .follows: nil
+        }
     }
 
     /// 回顶只发 reset 请求：已挂载的网格立即滚到 0 并把位置同步回 offset binding，
@@ -413,7 +557,7 @@ struct AppShellView: View {
             onRetry: retryPlayback,
             onSelectPlayback: navigationCoordinator.openPlayback(_:preferredCID:),
             onOpenCommentLink: { commentLinkOpener.open(commentLinkRouter($0)) },
-            onOpenCommentPictures: openCommentPictures,
+            onOpenCommentPictures: imagePreviews.open,
             onOpenUploaderSpace: { navigationCoordinator.openUploaderSpace(owner: $0) },
             isObscured: isSidebarContextOpen,
             readingPosition: playbackSidebarReadingPosition,
@@ -465,16 +609,16 @@ struct AppShellView: View {
     }
 
     // 浏览态与播放态共用一列：ideal 只在首次布局生效，切换状态时宽度被夹进新范围，
-    // 因此进入播放时侧栏宽度等于播放态最小值；更宽由用户自行拖动。
+    // 因此进入播放时侧栏宽度等于播放态最小值；更宽由用户自行拖动。动态详情的侧栏也是评论，按播放态。
     private var sidebarColumnMode: SidebarColumnMode {
-        navigationCoordinator.currentPlaybackBVID == nil ? .browsing : .playback
+        navigationCoordinator.isContentPageOnTop ? .playback : .browsing
     }
 
     private var commentLinkOpener: CommentLinkOpener {
         CommentLinkOpener(
             navigationCoordinator: navigationCoordinator,
             videoModel: videoModel,
-            shortLinks: commentShortLinks,
+            linkResolution: commentLinkResolution,
             seekPlayback: seekPlayback,
             openURL: { openURL($0) }
         )
@@ -484,15 +628,6 @@ struct AppShellView: View {
     private func retryPlayback() {
         guard !videoModel.retryIfFailed() else { return }
         navigationCoordinator.retryPlayback()
-    }
-
-    private func openCommentPictures(
-        _ gallery: NativePlaybackCommentPictureGallery
-    ) {
-        guard let bvid = navigationCoordinator.currentPlaybackBVID,
-            let request = NativeCommentImagePreviewRequest(bvid: bvid, gallery: gallery)
-        else { return }
-        commentImagePreview.present(request)
     }
 
     @ViewBuilder
@@ -506,23 +641,29 @@ struct AppShellView: View {
                 onSelect: navigationCoordinator.openPlayback(_:firstPageCIDHint:)
             )
         case .search:
-            SearchTabRoot(
-                title: sources[.search].title,
-                session: searchSession,
-                model: browseModel,
-                gridHost: gridHost(.search),
-                imagePipeline: imagePipeline,
-                trendingSearchModel: trendingSearchModel,
-                searchHistory: searchHistory,
-                searchSuggestionSource: searchSuggestionSource,
-                onSelect: navigationCoordinator.openPlayback
-            )
+            searchTabRoot(session: searchSession, model: browseModel, gridHost: gridHost(.search))
         case .popular:
             PopularTabRoot(
                 title: sources[.popular].title,
                 model: browseModel,
                 gridHost: gridHost(.popular),
                 onSelect: navigationCoordinator.openPlayback(_:firstPageCIDHint:)
+            )
+        case .dynamic:
+            DynamicTabRoot(
+                title: sources[.dynamic].title,
+                session: dynamicSession,
+                accountState: authenticationModel.accountPresentationState,
+                gridHost: gridHost(.dynamic),
+                onSelectVideo: navigationCoordinator.openPlayback,
+                onOpenSpace: { navigationCoordinator.openUploaderSpacePage(owner: $0) },
+                onOpenLink: { commentLinkOpener.open(commentLinkRouter($0)) },
+                onOpenPictures: imagePreviews.open,
+                onOpenDetail: navigationCoordinator.openDynamicDetail,
+                onSetLiked: { accountWrites.setDynamicLiked($1, target: $0) },
+                onPresentAuthentication: {
+                    isAuthenticationPresented = true
+                }
             )
         case .watchLater:
             WatchLaterTabRoot(
@@ -539,10 +680,11 @@ struct AppShellView: View {
         case .history:
             HistoryTabRoot(
                 title: sources[.history].title,
-                model: historyModel,
+                session: historySession,
                 accountState: authenticationModel.accountPresentationState,
                 gridHost: gridHost(.history),
-                onSelect: navigationCoordinator.openPlayback(_:firstPageCIDHint:),
+                onSelectVideo: navigationCoordinator.openPlayback(_:firstPageCIDHint:),
+                onOpenLink: { commentLinkOpener.open(commentLinkRouter($0)) },
                 onPresentAuthentication: {
                     isAuthenticationPresented = true
                 }
@@ -632,11 +774,11 @@ private struct PlaybackDestinationView: View {
 }
 
 extension View {
-    /// 历史页（播放页、整页空间页）的不透明窗口底色，延伸到工具栏与侧栏下方。
+    /// 历史页（播放页、整页空间页、动态详情等）的不透明窗口底色，延伸到工具栏与侧栏下方。
     ///
     /// macOS 没有给页面设底色的接口，页面本身透明，所以自铺。换页转场让移动的历史页叠在不动的那一页上滑，也靠这层
     /// 不透明；新增历史页类型都要铺它（见 ARCHITECTURE「播放页布局」）。
-    fileprivate func historyPageBackground() -> some View {
+    func historyPageBackground() -> some View {
         background {
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()

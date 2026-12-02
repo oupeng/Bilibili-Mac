@@ -27,6 +27,8 @@ public enum BiliAccountReadPath {
     public static let uploaderCard = "/x/web-interface/card"
     /// 观看历史（只按账户读取）。
     public static let watchHistory = "/x/web-interface/history/cursor"
+    /// 在观看历史里按标题搜索（`pn`、`keyword`、`business`，不签 WBI）；`business` 必须带，实测不带时 -400。
+    public static let watchHistorySearch = "/x/web-interface/history/search"
     /// 稍后再看（只按账户读取）。
     public static let watchLater = "/x/v2/history/toview/web"
     /// 自己创建的收藏夹列表（只按账户读取）。
@@ -37,8 +39,10 @@ public enum BiliAccountReadPath {
     public static let favoriteFolderContent = "/x/v3/fav/resource/list"
     /// 热门。
     public static let popular = "/x/web-interface/popular"
-    /// 视频搜索。
-    public static let videoSearch = "/x/web-interface/wbi/search/type"
+    /// 分类搜索（视频、专栏与用户，按 `search_type` 区分）。
+    public static let typeSearch = "/x/web-interface/wbi/search/type"
+    /// 综合搜索（视频与置顶的用户）。
+    public static let allSearch = "/x/web-interface/wbi/search/all/v2"
     /// 关注列表（全部关注，也用来取总人数；只按账户读取）。
     public static let followings = "/x/relation/followings"
     /// 在关注中搜索（签 WBI；只按账户读取）。
@@ -49,4 +53,16 @@ public enum BiliAccountReadPath {
     public static let followGroupMembers = "/x/relation/tag"
     /// 当前账户与一个人的关注关系：是否关注、特别关注与所在分组（只按账户读取）。
     public static let relation = "/x/relation"
+    /// 关注的人的动态流（只按账户读取）。
+    public static let dynamicFeed = "/x/polymer/web-dynamic/v1/feed/all"
+    /// 一个人空间里的动态（只按账户读取：未登录返回空列表）。
+    public static let spaceDynamicFeed = "/x/polymer/web-dynamic/v1/feed/space"
+    /// 上次读取动态流之后的新动态数（只按账户读取）。
+    public static let dynamicFeedUpdate = "/x/polymer/web-dynamic/v1/feed/all/update"
+    /// 单条动态（按动态 ID，只按账户读取）。
+    public static let dynamicDetail = "/x/polymer/web-dynamic/v1/detail"
+    /// 按专栏 cv 号查它的动态 ID（`article/view` 只取 `dyn_id_str`，只按账户读取）。
+    public static let articleView = "/x/article/view"
+    /// 专栏正文（按动态 ID，只按账户读取）。
+    public static let dynamicArticle = "/x/polymer/web-dynamic/v1/opus/detail"
 }

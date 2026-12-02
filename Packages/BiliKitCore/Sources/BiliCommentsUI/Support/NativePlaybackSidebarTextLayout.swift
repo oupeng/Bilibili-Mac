@@ -1,0 +1,173 @@
+import AppKit
+
+/// 侧栏文字的测量与段落样式：测量与显示共用同一段落样式（按词换行）与容器设置（限行时最后一行尾部截断），保证测出的
+/// 高度与显示一致。
+@MainActor
+package enum NativePlaybackSidebarTextLayout {
+    package static func height(
+        _ text: String,
+        width: CGFloat,
+        font: NSFont,
+        maximumLines: Int? = nil
+    ) -> CGFloat {
+        NativePlaybackSidebarTextMeasurer.height(
+            text,
+            width: width,
+            font: font,
+            maximumLines: maximumLines
+        )
+    }
+
+    package static func height(
+        _ attributedText: NSAttributedString,
+        width: CGFloat
+    ) -> CGFloat {
+        NativePlaybackSidebarTextMeasurer.measure(
+            attributedText,
+            width: width,
+            maximumLines: nil
+        ).height
+    }
+
+    /// 富文本在 `width` 下至多 `maximumLines` 行（nil 为不限）的高度与是否被截断。
+    ///
+    /// 限行时最后一行尾部截断（`truncatingLineBreakMode`），与 `NativePlaybackCommentTextView` 设了行数上限时的
+    /// 文本容器同一设置。
+    package static func measure(
+        _ attributedText: NSAttributedString,
+        width: CGFloat,
+        maximumLines: Int?
+    ) -> NativePlaybackCommentTextMeasurement {
+        NativePlaybackSidebarTextMeasurer.measure(
+            attributedText,
+            width: width,
+            maximumLines: maximumLines
+        )
+    }
+
+    /// 限行的文本容器在最后一行的截断方式；测量与文本视图共用。
+    static let truncatingLineBreakMode = NSLineBreakMode.byTruncatingTail
+
+    /// 不限行时的换行方式（评论、动态正文与侧栏文字）；测量、段落样式与文本容器共用。
+    ///
+    /// 按词而不按字：中文每个字之间本来都能换行，排出来与按字相同；英文单词、版本号与网址不从中间拆开（网址在 `/`
+    /// 处断），系统的行首行尾规则也只在按词时生效，「，。？」不出现在行首、「《「」不留在行尾。超过一行宽的长词仍在
+    /// 行内断开，不溢出。代价是英文多的段落右边缘参差。
+    static let wrappingLineBreakMode = NSLineBreakMode.byWordWrapping
+
+    static func singleLineWidth(_ text: String, font: NSFont) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    }
+
+    /// 段落始终按 `wrappingLineBreakMode` 换行，限行时也是：最后一行的截断只交给文本容器的 `lineBreakMode`。
+    ///
+    /// 段落样式设成截断会让每个段落只排一行（容器的 `maximumNumberOfLines` 管不到段内），一整段的长简介折叠后只剩一行。
+    static var paragraphStyle: NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = wrappingLineBreakMode
+        return style
+    }
+
+    /// 纯文字的侧栏富文本：文本视图显示（`NativePlaybackSidebarReadOnlyTextView.setText`）与按字符串测高共用，
+    /// 两边的换行一致。
+    static func attributedText(
+        _ text: String,
+        font: NSFont,
+        color: NSColor
+    ) -> NSMutableAttributedString {
+        let attributed = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: paragraphStyle
+            ]
+        )
+        keepOpeningBracketsWhole(in: attributed)
+        return attributed
+    }
+
+    /// 给开括号单独设 `kern` 为 0，系统就不在行首裁掉它前半个字宽。
+    ///
+    /// 依赖的系统行为（本机 macOS 27 实测，文档没写）：TextKit 1 会自动裁掉行首开括号前面的空白，而我们的文本容器
+    /// 没有行片段内边距，被裁的字形画出去一截、盖住下一个字（「《上」叠在一起）。显式的 `kern` 让这个字形退出自动
+    /// 调整；只设在括号上，中文与西文之间系统自动加的间距照常。显示文字的文本视图与测量都要经过这里（侧栏纯文字经
+    /// `attributedText`，评论、动态与专栏正文经 `NativePlaybackCommentTextRenderer.render`），换行位置才一致。已经带
+    /// `kern` 的字不动。
+    package static func keepOpeningBracketsWhole(in text: NSMutableAttributedString) {
+        let string = text.string as NSString
+        for index in 0..<string.length where openingBrackets.contains(string.character(at: index)) {
+            guard text.attribute(.kern, at: index, effectiveRange: nil) == nil else { continue }
+            text.addAttribute(.kern, value: 0, range: NSRange(location: index, length: 1))
+        }
+    }
+
+    /// 会被系统在行首裁掉前半宽的开括号与开引号。
+    private static let openingBrackets = Set("《〈「『【〔〖〘〚（［｛“‘".utf16)
+}
+
+/// 用 TextKit 2 测量文字高度；只在主线程使用。
+///
+/// 与文本视图同一套排版（TextKit 2、同一段落样式与容器设置），测出的高度与显示一致。每次测量都新建一套文本对象（约 1µs）：
+/// 复用同一套时，前一次测量留下的状态会让下一次测错（同一组测试连着跑时，带大表情的正文测出普通行高；本机 macOS 27 实测，
+/// 先失效排版也不行）。
+@MainActor
+private enum NativePlaybackSidebarTextMeasurer {
+    static func height(
+        _ text: String,
+        width: CGFloat,
+        font: NSFont,
+        maximumLines: Int?
+    ) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let attributed = NativePlaybackSidebarTextLayout.attributedText(
+            text,
+            font: font,
+            color: .labelColor
+        )
+        return layOut(attributed, width: width, maximumLines: maximumLines).height
+    }
+
+    /// 截断判断：不限行时的行数超过上限（多出的行被丢掉，最后一行尾部截断）；限行时因此排两次。
+    static func measure(
+        _ attributedText: NSAttributedString,
+        width: CGFloat,
+        maximumLines: Int?
+    ) -> NativePlaybackCommentTextMeasurement {
+        guard attributedText.length > 0 else {
+            return NativePlaybackCommentTextMeasurement(height: 0, isTruncated: false)
+        }
+        let limited = layOut(attributedText, width: width, maximumLines: maximumLines)
+        guard let maximumLines else {
+            return NativePlaybackCommentTextMeasurement(height: limited.height, isTruncated: false)
+        }
+        let full = layOut(attributedText, width: width, maximumLines: nil)
+        return NativePlaybackCommentTextMeasurement(
+            height: limited.height,
+            isTruncated: full.lines > maximumLines
+        )
+    }
+
+    private static func layOut(
+        _ attributedText: NSAttributedString,
+        width: CGFloat,
+        maximumLines: Int?
+    ) -> (height: CGFloat, lines: Int) {
+        let container = NativeTextKit.makeContainer()
+        guard let layoutManager = container.textLayoutManager,
+            let storage = (layoutManager.textContentManager as? NSTextContentStorage)?.textStorage
+        else { return (0, 0) }
+        container.size = NSSize(width: max(1, width), height: .greatestFiniteMagnitude)
+        container.maximumNumberOfLines = maximumLines ?? 0
+        container.lineBreakMode =
+            maximumLines == nil
+            ? NativePlaybackSidebarTextLayout.wrappingLineBreakMode
+            : NativePlaybackSidebarTextLayout.truncatingLineBreakMode
+        storage.setAttributedString(attributedText)
+        layoutManager.ensureLayout(for: layoutManager.documentRange)
+        return (
+            ceil(layoutManager.usageBoundsForTextContainer.height),
+            NativeTextKit.lineCount(in: layoutManager)
+        )
+    }
+}

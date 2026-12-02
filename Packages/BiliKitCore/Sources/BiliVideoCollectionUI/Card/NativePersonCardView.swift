@@ -22,7 +22,7 @@ enum NativePersonCardLayout {
     static let starSpacing: CGFloat = 8
 }
 
-/// 网格的人物卡片集合项（关注列表），用 AppKit 的理由见 ARCHITECTURE「原生 AppKit 集合视图」。
+/// 网格的人物卡片集合项（关注列表与搜索的用户），用 AppKit 的理由见 ARCHITECTURE「原生 AppKit 集合视图」。
 ///
 /// 拥有头像的图片位（`NativeCardImageSlot`）及配置代次；不拥有图片管线与悬停仲裁（交给 `NativeVideoHoverTracker`）。
 /// 离屏（`invalidateImageRequests`）、复用与拆除（`invalidate`）时取消取图；`generation` 在换人、换头像地址与
@@ -39,7 +39,7 @@ package final class NativePersonCollectionItem: NativeInteractiveCardItem, Nativ
     private var activation: ((String) -> Void)?
     private var hoverChanged: ((NativePersonCollectionItem, Bool) -> Void)?
 
-    override var interactiveCard: NativeInteractiveCardView { card }
+    package override var interactiveCard: NativeInteractiveCardView { card }
 
     package var representedCardID: String? { currentPresentation?.id }
 
@@ -51,6 +51,7 @@ package final class NativePersonCollectionItem: NativeInteractiveCardItem, Nativ
     /// 内容相同时只补发缺失的头像；换人或换头像地址时先取消旧请求、清掉旧图再配置。
     package func configure(
         presentation: NativePersonCardPresentation,
+        context: Void = (),
         imagePipeline: any NativeVideoImageLoading,
         hoverChanged: @escaping (NativePersonCollectionItem, Bool) -> Void,
         activation: @escaping (String) -> Void
