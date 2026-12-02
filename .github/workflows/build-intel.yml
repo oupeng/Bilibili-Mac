@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
 
     steps:
       - name: Check out repository
@@ -14,8 +14,13 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Show toolchain version
+      - name: Select Xcode 27 Toolchain & Show Version
         run: |
+          XCODE_27=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -vi beta | sort -V | tail -n 1)
+          if [ -n "$XCODE_27" ]; then
+              echo "Selecting Xcode: $XCODE_27"
+              sudo xcode-select -s "$XCODE_27/Contents/Developer"
+          fi
           sw_vers
           xcodebuild -version
 
@@ -99,45 +104,12 @@ jobs:
           EOF
           python3 generate_icons.py
 
-      - name: Apply All Patches (v1.10.0 MainActor, Keychain & Code Auto-Fix)
+      - name: Apply Intel Ad-hoc Patches (Keychain, Sparkle & Theme Icon)
         run: |
           cat << 'EOF' > patch_all.py
-          import os, re, subprocess
+          import os, re
 
-          # 1. 仅对 PlaybackSourceExpiry.swift 修复同步上下文下的 currentMediaSelection 隔离
-          expiry_file = "Packages/BiliKitCore/Sources/BiliPlayback/Player/PlaybackSourceExpiry.swift"
-          if os.path.exists(expiry_file):
-              with open(expiry_file, "r", encoding="utf-8") as f:
-                  content = f.read()
-              if "currentMediaSelection" in content and "MainActor.assumeIsolated" not in content:
-                  new_content = re.sub(
-                      r'([a-zA-Z0-9_\.]+)(\??)\.currentMediaSelection',
-                      r'(MainActor.assumeIsolated { \1\2.currentMediaSelection })',
-                      content
-                  )
-                  if new_content != content:
-                      with open(expiry_file, "w", encoding="utf-8") as f:
-                          f.write(new_content)
-                      print("Successfully patched PlaybackSourceExpiry.swift with MainActor.assumeIsolated!")
-
-          # 2. 全局降级 SWIFT_STRICT_CONCURRENCY
-          for root, dirs, files in os.walk("."):
-              for file in files:
-                  if file.endswith((".pbxproj", ".xcconfig")):
-                      path = os.path.join(root, file)
-                      try:
-                          with open(path, "r", encoding="utf-8") as f:
-                              c = f.read()
-                          c2 = c.replace("SWIFT_STRICT_CONCURRENCY = complete", "SWIFT_STRICT_CONCURRENCY = minimal")
-                          c2 = c2.replace("SWIFT_STRICT_CONCURRENCY = targeted", "SWIFT_STRICT_CONCURRENCY = minimal")
-                          if c != c2:
-                              with open(path, "w", encoding="utf-8") as f:
-                                  f.write(c2)
-                              print(f"Set SWIFT_STRICT_CONCURRENCY to minimal in: {path}")
-                      except Exception:
-                          pass
-
-          # 3. 解决 Keychain 权限拦截与“登录未完成”弹窗（支持 TV 凭据与本地 UserDefaults 兜底）
+          # 1. 解决 Keychain 权限拦截与“登录未完成”弹窗（支持 TV 凭据与本地 UserDefaults 兜底）
           cred_file = "Packages/BiliKitCore/Sources/BiliAuth/Credential/WebCredentialStore.swift"
           if os.path.exists(cred_file):
               with open(cred_file, "r", encoding="utf-8") as f:
@@ -157,7 +129,7 @@ jobs:
                       return fallbackCred
                   }
               """
-              if "UserDefaults.standard.data(forKey: \"bili_kit_web_credential_local_backup\")" not in code:
+              if 'UserDefaults.standard.data(forKey: "bili_kit_web_credential_local_backup")' not in code:
                   code = re.sub(r'(\n\s*return\s+nil\s*\n\s*\})', f'\n{fallback_load_snippet}\\1', code, count=1)
 
               save_backup_snippet = """
@@ -165,20 +137,20 @@ jobs:
                       UserDefaults.standard.set(backupData, forKey: "bili_kit_web_credential_local_backup")
                   }
               """
-              if "UserDefaults.standard.set(backupData, forKey: \"bili_kit_web_credential_local_backup\")" not in code:
+              if 'UserDefaults.standard.set(backupData, forKey: "bili_kit_web_credential_local_backup")' not in code:
                   code = re.sub(r'(func\s+save\s*\([^)]*\)[^{]*\{)', f'\\1\n{save_backup_snippet}', code, count=1)
 
               delete_snippet = """
                   UserDefaults.standard.removeObject(forKey: "bili_kit_web_credential_local_backup")
               """
-              if "UserDefaults.standard.removeObject(forKey: \"bili_kit_web_credential_local_backup\")" not in code:
+              if 'UserDefaults.standard.removeObject(forKey: "bili_kit_web_credential_local_backup")' not in code:
                   code = re.sub(r'(func\s+delete\s*\([^)]*\)[^{]*\{)', f'\\1\n{delete_snippet}', code, count=1)
 
               with open(cred_file, "w", encoding="utf-8") as f:
                   f.write(code)
               print("Patched WebCredentialStore.swift successfully!")
 
-          # 4. 全项目清理 kSecUseDataProtectionKeychain
+          # 2. 全项目清理 Data Protection Keychain 与 Access Group 限制
           for root, dirs, files in os.walk("."):
               for file in files:
                   if file.endswith(".swift"):
@@ -195,7 +167,7 @@ jobs:
                       except Exception:
                           pass
 
-          # 5. 消除 -warnings-as-errors 冲突
+          # 3. 消除 -warnings-as-errors 冲突（避免自注入代码产生警告导致中断）
           for root, dirs, files in os.walk("."):
               for file in files:
                   if file.endswith((".swift", ".pbxproj", ".xcconfig")):
@@ -210,86 +182,7 @@ jobs:
                       except Exception:
                           pass
 
-          # 6. 修复 URLSessionRangeTransport.swift 循环引用
-          target_file = "Packages/BiliKitCore/Sources/BiliNetworking/Range/URLSessionRangeTransport.swift"
-          if os.path.exists(target_file):
-              with open(target_file, "r", encoding="utf-8") as f:
-                  content = f.read()
-              if "let (pending, session) = lock.withLock" in content:
-                  content = content.replace("let (pending, session) = lock.withLock", "let (pending, activeSession) = lock.withLock")
-                  content = content.replace("session?.finishTasksAndInvalidate()", "activeSession?.finishTasksAndInvalidate()")
-                  content = content.replace("session?.invalidateAndCancel()", "activeSession?.invalidateAndCancel()")
-                  content = content.replace("session.invalidateAndCancel()", "activeSession.invalidateAndCancel()")
-                  with open(target_file, "w", encoding="utf-8") as f:
-                      f.write(content)
-
-          # 7. 修复 NSColor.quinaryLabelColor 重命名
-          for root, dirs, files in os.walk("."):
-              for file in files:
-                  if file.endswith(".swift"):
-                      path = os.path.join(root, file)
-                      try:
-                          with open(path, "r", encoding="utf-8") as f:
-                              c = f.read()
-                          if "quinaryLabelColor" in c:
-                              c = c.replace("quinaryLabelColor", "quinaryLabel")
-                              with open(path, "w", encoding="utf-8") as f:
-                                  f.write(c)
-                      except Exception:
-                          pass
-
-          # 8. 向下兼容 LoudnessAudioMix.swift（若存在）
-          mix_file = "Packages/BiliKitCore/Sources/BiliPlayback/Audio/LoudnessAudioMix.swift"
-          if os.path.exists(mix_file):
-              with open(mix_file, "r", encoding="utf-8") as f:
-                  m_code = f.read()
-              shim = """import CoreMedia
-          extension CMPersistentTrackID {
-              var rawValue: CMPersistentTrackID { self }
-          }
-          """
-              m_code = re.sub(r'AVAudioMixInputParametersTrackID(?:\.[a-zA-Z0-9_\(\)]+)*', 'kCMPersistentTrackID_Invalid', m_code)
-              m_code = re.sub(r'kCMPersistentTrackID_Invalid(?:\.[a-zA-Z0-9_\(\)]+)+', 'kCMPersistentTrackID_Invalid', m_code)
-              m_code = shim + "\n" + m_code
-              with open(mix_file, "w", encoding="utf-8") as f:
-                  f.write(m_code)
-
-          # 9. 向下兼容 LoudnessProcessingTap.swift（若存在）
-          loudness_file = "Packages/BiliKitCore/Sources/BiliPlayback/Audio/LoudnessProcessingTap.swift"
-          if os.path.exists(loudness_file):
-              try:
-                  orig_code = subprocess.check_output(["git", "show", f"HEAD:{loudness_file}"], text=True)
-              except Exception:
-                  orig_code = ""
-
-              make_match = re.search(r"(public\s+|open\s+)?(static\s+func\s+make[^{]+)", orig_code)
-              make_sig = make_match.group(0).strip() if make_match else "static func make(for playerItem: AVPlayerItem, policy: Any? = nil) -> LoudnessProcessingTap?"
-
-              mix_match = re.search(r"(public\s+|open\s+)?(func\s+makeAudioMix[^{]+)", orig_code)
-              mix_sig = mix_match.group(0).strip() if mix_match else "func makeAudioMix() -> AVAudioMix"
-
-              gain_match = re.search(r"(public\s+|open\s+)?(func\s+setTargetGain[^{]+)", orig_code)
-              gain_sig = gain_match.group(0).strip() if gain_match else "func setTargetGain(_ targetGain: Float, rampDuration: TimeInterval = 0)"
-
-              stub_loudness = f"""import Foundation
-          import AVFoundation
-          import MediaToolbox
-
-          final class LoudnessProcessingTap: @unchecked Sendable {{
-              init() {{}}
-              {make_sig} {{
-                  return LoudnessProcessingTap()
-              }}
-              {mix_sig} {{
-                  return AVAudioMix()
-              }}
-              {gain_sig} {{}}
-          }}
-          """
-              with open(loudness_file, "w", encoding="utf-8") as f:
-                  f.write(stub_loudness)
-
-          # 10. 移除 App Sandbox 与 Keychain Access Groups（防止权限拦截）
+          # 4. 移除 App Sandbox 与 Keychain Access Groups（防止无证书 Ad-hoc 签名被系统拦截）
           for root, dirs, files in os.walk("."):
               for file in files:
                   if file.endswith(".entitlements"):
@@ -305,7 +198,7 @@ jobs:
                       except Exception:
                           pass
 
-          # 11. 禁用 Sparkle 自动更新检查
+          # 5. 禁用 Sparkle 自动更新检查（避免覆盖你自编译的 Intel 版本）
           for root, dirs, files in os.walk("."):
               for file in files:
                   if "Info.plist" in file:
@@ -322,7 +215,7 @@ jobs:
                       except Exception:
                           pass
 
-          # 12. 精确注入符合 Swift 6 并发安全的主题切换器
+          # 6. 精确注入符合 Swift 6.4 并发安全的主题切换器
           app_file = "BiliKitMac/App/BiliKitMacApp.swift"
           if os.path.exists(app_file):
               with open(app_file, "r", encoding="utf-8") as f:
@@ -330,18 +223,24 @@ jobs:
 
               helper_class = """import AppKit
 
-          final class ThemeIconSwitcher: NSObject, @unchecked Sendable {
+          @MainActor
+          final class ThemeIconSwitcher: NSObject {
               static let shared = ThemeIconSwitcher()
-              func start() {
-                  DispatchQueue.main.async {
-                      self.update()
+              nonisolated static func launch() {
+                  Task { @MainActor in
+                      ThemeIconSwitcher.shared.start()
                   }
+              }
+              func start() {
+                  update()
                   DistributedNotificationCenter.default().addObserver(
                       forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
                       object: nil,
                       queue: .main
-                  ) { [weak self] _ in
-                      self?.update()
+                  ) { _ in
+                      Task { @MainActor in
+                          ThemeIconSwitcher.shared.update()
+                      }
                   }
               }
               func update() {
@@ -355,9 +254,9 @@ jobs:
           }
           """
 
-              if "ThemeIconSwitcher.shared.start()" not in app_code:
+              if "ThemeIconSwitcher.launch()" not in app_code:
                   if "init()" in app_code:
-                      app_code = app_code.replace("init() {", "init() {\n        ThemeIconSwitcher.shared.start()\n", 1)
+                      app_code = app_code.replace("init() {", "init() {\n        ThemeIconSwitcher.launch()\n", 1)
                   else:
                       m = re.search(r'@main\b[\s\S]*?\bstruct\s+\w+\s*:\s*[^{]*\bApp\b[^{]*\{', app_code)
                       injected = False
@@ -373,23 +272,23 @@ jobs:
                               i += 1
                           if depth == 0:
                               close_pos = i - 1
-                              app_code = app_code[:close_pos] + "\n    init() {\n        ThemeIconSwitcher.shared.start()\n    }\n" + app_code[close_pos:]
+                              app_code = app_code[:close_pos] + "\n    init() {\n        ThemeIconSwitcher.launch()\n    }\n" + app_code[close_pos:]
                               injected = True
                       if not injected:
                           app_code = app_code.rstrip()
                           if app_code.endswith("}"):
-                              app_code = app_code[:-1] + "\n    init() {\n        ThemeIconSwitcher.shared.start()\n    }\n}\n"
+                              app_code = app_code[:-1] + "\n    init() {\n        ThemeIconSwitcher.launch()\n    }\n}\n"
 
               if "final class ThemeIconSwitcher" not in app_code:
                   app_code = app_code.strip() + "\n\n" + helper_class + "\n"
 
               with open(app_file, "w", encoding="utf-8") as f:
                   f.write(app_code)
-              print("Injected ThemeIconSwitcher safely!")
+              print("Injected Swift 6.4 safe ThemeIconSwitcher!")
           EOF
           python3 patch_all.py
 
-      - name: Build BiliKitMac for Intel (x86_64)
+      - name: Build BiliKitMac for Intel (x86_64) - Full Release Optimization
         run: |
           set -o pipefail
           SCHEME="BiliKitMac"
@@ -397,39 +296,28 @@ jobs:
 
           xcodebuild -resolvePackageDependencies -project BiliKitMac.xcodeproj -scheme "$SCHEME" || true
 
-          run_build() {
-            local EXTRA_ARGS=("$@")
-            xcodebuild build \
-              -project BiliKitMac.xcodeproj \
-              -scheme "$SCHEME" \
-              -configuration Release \
-              -destination 'platform=macOS,arch=x86_64' \
-              ARCHS="x86_64" \
-              ONLY_ACTIVE_ARCH=NO \
-              SWIFT_SUPPRESS_WARNINGS=NO \
-              GCC_WARN_INHIBIT_ALL_WARNINGS=NO \
-              SWIFT_TREAT_WARNINGS_AS_ERRORS=NO \
-              GCC_TREAT_WARNINGS_AS_ERRORS=NO \
-              CODE_SIGNING_ALLOWED=NO \
-              CODE_SIGN_IDENTITY="" \
-              CODE_SIGNING_REQUIRED=NO \
-              DEVELOPMENT_TEAM="" \
-              "${EXTRA_ARGS[@]}" \
-              -derivedDataPath ./DerivedData 2>&1 | tee xcodebuild.log
-          }
-
-          echo "=== Attempt 1: Release (singlefile mode to bypass WMO SIL optimizer crash) ==="
-          if ! run_build SWIFT_COMPILATION_MODE=singlefile; then
-              echo "==================== [Attempt 1 错误/崩溃定位] ===================="
-              grep -E "error:|fatal error:|Assertion failed:|SIL verification|While running pass|While evaluating|\*\* BUILD FAILED \*\*" xcodebuild.log | grep -v "SWIFT_TREAT_WARNINGS_AS_ERRORS" | head -n 40 || true
-              echo "=== Attempt 2: Fallback to -Onone (disabling SIL optimization passes) ==="
-              if ! run_build SWIFT_COMPILATION_MODE=singlefile SWIFT_OPTIMIZATION_LEVEL=-Onone; then
-                  echo "==================== [编译错误精确定位] ===================="
-                  grep -E "error:|fatal error:|Assertion failed:|SIL verification|While running pass|While evaluating|\*\* BUILD FAILED \*\*" xcodebuild.log | grep -v "SWIFT_TREAT_WARNINGS_AS_ERRORS" | head -n 40
-                  echo "=========================================================="
-                  exit 1
-              fi
-          fi
+          xcodebuild build \
+            -project BiliKitMac.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'platform=macOS,arch=x86_64' \
+            ARCHS="x86_64" \
+            EXCLUDED_ARCHS="" \
+            ONLY_ACTIVE_ARCH=NO \
+            SWIFT_SUPPRESS_WARNINGS=NO \
+            GCC_WARN_INHIBIT_ALL_WARNINGS=NO \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=NO \
+            GCC_TREAT_WARNINGS_AS_ERRORS=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" \
+            -derivedDataPath ./DerivedData 2>&1 | tee xcodebuild.log || {
+              echo "==================== [编译错误/崩溃精确定位] ===================="
+              grep -E "error:|fatal error:|Assertion failed:|SIL verification|While running pass|While evaluating|\*\* BUILD FAILED \*\*" xcodebuild.log | grep -v "SWIFT_TREAT_WARNINGS_AS_ERRORS" | head -n 40
+              echo "==============================================================="
+              exit 1
+            }
 
       - name: Force Custom Icon & Ad-hoc Sign App
         run: |
@@ -463,7 +351,7 @@ jobs:
           echo "=== 架构验证 ==="
           lipo -info "$APP_PATH/Contents/MacOS/"*
 
-          # 5. 生成专为 Ad-hoc 免证书签名的干净 Entitlements（无沙盒、全网络通行、不设 Access Group）
+          # 5. 生成专为 Ad-hoc 免证书签名的干净 Entitlements
           cat << 'EOF' > adhoc.entitlements
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
