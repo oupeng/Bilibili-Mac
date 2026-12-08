@@ -617,6 +617,62 @@
         }
       }
     },
+    "按条数给计数着色" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Color Counts by Amount"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "件数に応じて色を付ける"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按条数给计数着色"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按條數給計數著色"
+          }
+        }
+      }
+    },
+    "条数越多，底色越接近粉色" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Larger counts get a pinker background"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "件数が多いほど背景がピンクに近づきます"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "条数越多，底色越接近粉色"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "條數越多，底色越接近粉色"
+          }
+        }
+      }
+    },
     "合集" : {
       "localizations" : {
         "en" : {
@@ -725,6 +781,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "展開"
+          }
+        }
+      }
+    },
+    "展开播放横排" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expand playback shelf"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プレーヤー下の一覧を展開"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开播放横排"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展開播放橫排"
           }
         }
       }
@@ -953,6 +1037,34 @@
         }
       }
     },
+    "当前媒体轨道或网络响应无法交给系统播放器（代码 %@）。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The current media tracks or network response could not be passed to the system player (code %@)."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在のメディアトラックまたはネットワーク応答をシステムプレーヤーに渡せません（コード %@）。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前媒体轨道或网络响应无法交给系统播放器（代码 %@）。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法將目前的媒體軌或網路回應交給系統播放器（代碼 %@）。"
+          }
+        }
+      }
+    },
     "排序" : {
       "localizations" : {
         "en" : {
@@ -1061,6 +1173,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "收起"
+          }
+        }
+      }
+    },
+    "收起播放横排" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collapse playback shelf"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プレーヤー下の一覧を折りたたむ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收起播放横排"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收起播放橫排"
           }
         }
       }
