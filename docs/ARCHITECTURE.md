@@ -118,7 +118,8 @@ BiliNetworking 不依赖任何 Bili 模块
 `BiliPlayback` 在进程内起一个最小 HTTP/1.1 server，只绑定 `127.0.0.1`、系统分配端口、随机
 session path，提供内存中生成的 master／media playlist，并把 AVPlayer 的 Range 转发到 CDN。
 
-- SIDX 成功的地址（候选重定向时是跟随到的最后一跳）成为该 representation 的唯一远端来源，后续 init、media
+- SIDX 成功的地址（候选重定向时是跟随到的最后一跳，不能直连的 MCDN 节点是包着它的 proxy-tf 地址；目标规则见
+  SECURITY-MODEL §4）成为该 representation 的唯一远端来源，后续 init、media
   与 Range 只发往它、不再跟随重定向，不跨来源拼字节；
   正文逐 chunk 流式转发，不整段缓存。唯一改写字节的地方是全景声组的 init（见下面的音频组），它也只读自
   同一来源。上游响应必须通过状态码、`Content-Range` 与长度校验；取消不触发
@@ -158,13 +159,14 @@ session path，提供内存中生成的 master／media playlist，并把 AVPlaye
   与视频同从 0 开始（实测）。只认 AAC 会丢掉杜比组，只认视频又会丢掉其余 AAC 组。读取失败、SIDX 没有可播分段、
   读不出声道等音频格式或起点两者都不等时只丢这一组；AI 配音与原声同组，仍以默认组原声的起点为准。无损关时
   不读 FLAC 的 SIDX。
-  全景声（`dash.dolby.type == 2`）：B 站 init 的 `dec3` 缺 JOC 扩展字节，码流本身却带 JOC；系统只按 init 的
-  这两个字节决定是否按全景声渲染（实测：缺它们时控制中心显示“多声道”，补上后显示“杜比全景声”）。bridge 读
-  音频格式时顺带在内存里补上 `flag_ec3_extension_type_a = 1` 与 `complexity_index_type_a = 16`，`dec3` 与各级
-  祖先 box 长度加 2，由 loopback 作为这一组的 `EXT-X-MAP` 提供，分段仍按区间转发 CDN；master 按 Apple HLS
-  Authoring Spec 写 `CODECS="ec-3"`、`CHANNELS="16/JOC"`。只改与实测形状相同的 init（唯一 `ec-3`、5 字节
-  `dec3`、一个独立子流且没有依赖子流、32 位 box 长度），结果须恰好多 2 字节并能重新解析；其他形状不改，
-  按普通杜比音频发布。`EXT-X-MAP` 与 `/JOC` 只由同一份改写结果决定。
+  全景声（`dash.dolby.type == 2`）：B 站 init 的 `dec3` 没有声明 JOC 扩展，码流本身却带 JOC；系统只按 init 的
+  `flag_ec3_extension_type_a` 与 `complexity_index_type_a` 决定是否按全景声渲染（实测：缺它们时控制中心显示
+  “多声道”，补上后显示“杜比全景声”）。实测 `dec3` 正文有两种形状：5 字节、不带扩展字节；6 字节、末字节是显式
+  写出的 flag 0。bridge 读音频格式时顺带在内存里把子流描述之后的部分换成 `flag_ec3_extension_type_a = 1` 与
+  `complexity_index_type_a = 16`，`dec3` 与各级祖先 box 长度相应加 2 或 1，由 loopback 作为这一组的
+  `EXT-X-MAP` 提供，分段仍按区间转发 CDN；master 按 Apple HLS Authoring Spec 写 `CODECS="ec-3"`、
+  `CHANNELS="16/JOC"`。只改与实测形状相同的 init（唯一 `ec-3`、上述两种 `dec3` 之一、一个独立子流且没有依赖
+  子流、32 位 box 长度），结果的长度增量须与形状一致并能重新解析；其他形状不改，按普通杜比音频发布。`EXT-X-MAP` 与 `/JOC` 只由同一份改写结果决定。
 - 没有 DASH 但有安全单段 `durl` 时走 progressive MP4 route；不支持多段拼接与 FLV。
 - 没有声音的稿件 `dash.audio` 为 null：清单没有音轨，master 只有视频 variant，不声明 AUDIO group，也不请求
   AI 配音。这时播放时钟由视频渲染推进，item 必须接在 player host 的 `AVPlayerView` 上才会走。
@@ -678,13 +680,16 @@ Keychain，并按新 generation 重启依赖账户的内容。账户变化由来
 显式选择：Settings 提供服务端默认、服务端原始 Akamai／bilivideo 与固定 bilivideo 镜像；每次新
 load 只读一次，只调整视频候选。实验镜像只替换原始 bilivideo URL 的 host，保留签名；缺失时回退
 服务端顺序。测速仅在已登录用户显式点击后运行，样本与路线严格串行、流量有硬上限、结果只存在于当前
-Settings 窗口，从不自动改选。
+Settings 窗口，从不自动改选。item 在播放中失败或地址将过期时，重取同一分 P 的 playurl、在原位置重建 item
+（重新选来源，保留音轨与字幕），不在一个 item 内拼接两个来源的字节；地址未过期的失败每次加载只重建一次，换源后的
+item 再失败才进失败页（`AVPlayerEngine.recoverFromSourceFailure`）。
 
-MCDN 调度地址（`upos-*-302*` 主机或 `os=mcdn`）只回 302 转到 P2P 节点，多一次往返，转去的节点也可能不过媒体
-来源策略；P2P 节点（`*.mcdn.bilivideo.cn`／`.com`、`szbdyd.com`）是第三方机器，常常卡住；来源策略不收的节点在
-DTO 映射时已换成 proxy-tf 代理地址（见 SECURITY-MODEL §4），更慢。所以每个 DASH representation（含音频）读 SIDX
-前，在线路偏好之后依次把 P2P 节点、代理地址与调度地址按原序排到候选末尾；没有普通地址时，先插入一个把调度地址或节点（含代理包着的
-节点）的 `/upgcxcode/` 源站路径换到固定镜像的地址，换了 host 仍是调度地址（签名覆盖 `os`）时不插。服务端候选一个不丢，
+MCDN 调度地址（`upos-*-302*` 主机或 `os=mcdn`）只回 302 转到 P2P 节点，多一次往返，转去的节点不能直连时还要
+经 proxy-tf；P2P 节点（`*.mcdn.bilivideo.cn`／`.com`／`.net`、`szbdyd.com`、IP 主机上的 `/v<数字>/resource`）是第三方
+机器，常常卡住；不能直连的节点在 DTO 映射时已换成 proxy-tf 代理地址（见 SECURITY-MODEL §4），更慢；接口直接给出的
+陌生主机能直连，但不在 B 站主机族里。所以每个 DASH representation（含音频）读 SIDX 前，在线路偏好之后排成：B 站主机族的
+普通地址、陌生主机、P2P 节点、代理地址、调度地址，各组按原序；没有 B 站主机族的普通地址时，先插入一个把调度地址或节点
+（含代理包着的节点）的 `/upgcxcode/` 源站路径换到固定镜像的地址，换了 host 仍是调度地址（签名覆盖 `os`）时不插。服务端候选一个不丢，
 DASH 只在 `RepresentationIndexLoader` 做一次，progressive 在 bridge 构造资源时做一次。手动线路与测速的镜像模板
 不取 P2P 节点与代理地址（它们的路径换到镜像上无效），测速样本筛选按同一规则。
 
@@ -741,6 +746,6 @@ DASH 只在 `RepresentationIndexLoader` 做一次，progressive 在 bridge 构�
   换组时不发通知，无法确定当前播放的是哪一组。
 - `*.bilibili.com` 后缀匹配授权；WKWebView 登录；共享 `HTTPCookieStorage` 或 `URLSession.shared`
   作为登录态。
-- 播放中自动换源、后台测速、按测速结果自动改选。
+- 同一 item 播放中按速度或质量切换来源、后台测速、按测速结果自动改选（失败与地址过期时重建 item 见「播放线路偏好与测速」）。
 - 评论加载时不显示任何提示（B 站 App 的做法）：它的评论在另一个标签页，打开时多已加载完；这里评论与播放器
   同屏，慢请求下空白分不出加载中、无评论还是卡住。延迟露出的转圈在快请求下效果相同（见「加载呈现」）。
